@@ -30,26 +30,23 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: bilipp/LumeCloud
-          path: Lume/LumeCloud
+          path: LumeCloud
 
-      - name: Inspect LumeRecorder structure and Xcode schemes
+      - name: Place LumeCloudKit in expected paths
         run: |
-          ls -la LumeRecorder
-          ls -la Lume/LumeCloud
-          find Lume/LumeCloud -maxdepth 3 -name "Package.swift" || true
-          xcodebuild -list -project Lume/Lume.xcodeproj || true
-
-      - name: Ensure LumeCloudKit path exists if nested
-        run: |
-          if [ ! -f "Lume/LumeCloud/LumeCloudKit/Package.swift" ]; then
-            FOUND_PKG=$(find Lume/LumeCloud -maxdepth 3 -name "Package.swift" | head -n 1)
-            if [ -n "$FOUND_PKG" ]; then
-              PKG_DIR=$(dirname "$FOUND_PKG")
-              mkdir -p "Lume/LumeCloud/LumeCloudKit"
-              cp -R "$PKG_DIR"/. "Lume/LumeCloud/LumeCloudKit/"
-            fi
+          SRC_DIR="LumeCloud"
+          NESTED_PKG=$(find LumeCloud -maxdepth 3 -name "Package.swift" | head -n 1)
+          if [ -n "$NESTED_PKG" ]; then
+            SRC_DIR=$(dirname "$NESTED_PKG")
           fi
-          ls -la "Lume/LumeCloud/LumeCloudKit" || true
+          echo "Using LumeCloud source dir: $SRC_DIR"
+
+          for TARGET in "Lume/LumeCloud/LumeCloudKit" "Lume/Lume/LumeCloud/LumeCloudKit" "LumeCloudKit"; do
+            mkdir -p "$TARGET"
+            cp -R "$SRC_DIR"/. "$TARGET/"
+          done
+
+          ls -la "Lume/Lume/LumeCloud/LumeCloudKit" || true
 
       - name: Build Lume for tvOS (unsigned archive)
         working-directory: Lume
