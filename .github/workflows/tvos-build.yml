@@ -49,16 +49,27 @@ jobs:
           ls -la "Lume/Lume/LumeCloud/LumeCloudKit" || true
 
       - name: Build Lume for tvOS (unsigned archive)
+        id: archive_tvos
         working-directory: Lume
+        continue-on-error: true
         run: |
+          set -o pipefail
           xcodebuild archive \
             -project Lume.xcodeproj \
             -scheme "Lume" \
             -destination "generic/platform=tvOS" \
             -archivePath "$RUNNER_TEMP/Lume.xcarchive" \
+            TVOS_DEPLOYMENT_TARGET=17.0 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Show exact compiler errors if archive failed
+        if: steps.archive_tvos.outcome == 'failure'
+        run: |
+          echo "=== First compiler/build errors ==="
+          grep -E "(error:|ARCHIVE FAILED|The following build commands failed)" "$RUNNER_TEMP/xcodebuild.log" | head -n 40 || true
+          exit 1
 
       - name: Package .ipa from .xcarchive
         run: |
