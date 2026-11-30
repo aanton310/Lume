@@ -36,7 +36,20 @@ jobs:
         run: |
           ls -la LumeRecorder
           ls -la Lume/LumeCloud
+          find Lume/LumeCloud -maxdepth 3 -name "Package.swift" || true
           xcodebuild -list -project Lume/Lume.xcodeproj || true
+
+      - name: Ensure LumeCloudKit path exists if nested
+        run: |
+          if [ ! -f "Lume/LumeCloud/LumeCloudKit/Package.swift" ]; then
+            FOUND_PKG=$(find Lume/LumeCloud -maxdepth 3 -name "Package.swift" | head -n 1)
+            if [ -n "$FOUND_PKG" ]; then
+              PKG_DIR=$(dirname "$FOUND_PKG")
+              mkdir -p "Lume/LumeCloud/LumeCloudKit"
+              cp -R "$PKG_DIR"/. "Lume/LumeCloud/LumeCloudKit/"
+            fi
+          fi
+          ls -la "Lume/LumeCloud/LumeCloudKit" || true
 
       - name: Build Lume for tvOS (unsigned archive)
         working-directory: Lume
