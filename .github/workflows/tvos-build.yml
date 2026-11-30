@@ -54,7 +54,12 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/ipa_out/Payload"
           APP_PATH=$(find "$RUNNER_TEMP/Lume.xcarchive/Products/Applications" -name "*.app" -maxdepth 1 | head -n 1)
-          echo "Found app: $APP_PATH"
+          echo "Found app: ${APP_PATH:-<none>}"
+          if [ -z "$APP_PATH" ]; then
+            echo "No .app found inside archive"
+            find "$RUNNER_TEMP/Lume.xcarchive" -maxdepth 4 || true
+            exit 1
+          fi
           cp -R "$APP_PATH" "$RUNNER_TEMP/ipa_out/Payload/"
           (cd "$RUNNER_TEMP/ipa_out" && zip -r "$RUNNER_TEMP/Lume-tvOS-unsigned.ipa" Payload)
 
