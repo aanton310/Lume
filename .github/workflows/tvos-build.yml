@@ -1,0 +1,65 @@
+name: Build Lume tvOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-tvos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Lume
+        uses: actions/checkout@v4
+        with:
+          path: Lume
+
+      - name: Checkout LumeEngine (sibling directory)
+        uses: actions/checkout@v4
+        with:
+          repository: bilipp/LumeEngine
+          path: LumeEngine
+
+      - name: Build FFmpeg xcframework in LumeEngine
+        working-directory: LumeEngine
+        run: |
+          ls -la
+          # Revisa el README de LumeEngine si usa un script propio para compilar FFmpeg (ej. ./build-ffmpeg.sh o similar)
+          if [ -f "./Scripts/build-ffmpeg.sh" ]; then
+            chmod +x ./Scripts/build-ffmpeg.sh
+            ./Scripts/build-ffmpeg.sh
+          elif [ -f "./build-ffmpeg.sh" ]; then
+            chmod +x ./build-ffmpeg.sh
+            ./build-ffmpeg.sh
+          fi
+
+      - name: Inspect Xcode scheme and targets
+        working-directory: Lume
+        run: |
+          xcodebuild -list -project Lume.xcodeproj || true
+
+      - name: Build Lume for tvOS (unsigned archive)
+        working-directory: Lume
+        run: |
+          xcodebuild archive \
+            -project Lume.xcodeproj \
+            -scheme "Lume" \
+            -destination "generic/platform=tvOS" \
+            -archivePath "$RUNNER_TEMP/Lume.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package .ipa from .xcarchive
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa_out/Payload"
+          APP_PATH=$(find "$RUNNER_TEMP/Lume.xcarchive/Products/Applications" -name "*.app" -maxdepth 1 | head -n 1)
+          echo "Found app: $APP_PATH"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa_out/Payload/"
+          (cd "$RUNNER_TEMP/ipa_out" && zip -r "$RUNNER_TEMP/Lume-tvOS-unsigned.ipa" Payload)
+
+      - name: Upload tvOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lume-tvOS-ipa
+          path: ${{ runner.temp }}/Lume-tvOS-unsigned.ipa
