@@ -26,9 +26,16 @@ jobs:
           repository: bilipp/LumeRecorder
           path: LumeRecorder
 
+      - name: Checkout LumeCloud
+        uses: actions/checkout@v4
+        with:
+          repository: bilipp/LumeCloud
+          path: Lume/LumeCloud
+
       - name: Inspect LumeRecorder structure and Xcode schemes
         run: |
           ls -la LumeRecorder
+          ls -la Lume/LumeCloud
           xcodebuild -list -project Lume/Lume.xcodeproj || true
 
       - name: Build Lume for tvOS (unsigned archive)
