@@ -10,18 +10,27 @@ jobs:
       - name: Checkout Lume
         uses: actions/checkout@v4
 
-      - name: Clone sibling repositories (one level up)
+      - name: Clone sibling repositories into RUNNER_WORKSPACE
         run: |
-          cd ..
+          set -euo pipefail
+          cd "$RUNNER_WORKSPACE"
           git clone --depth 1 https://github.com/bilipp/LumeEngine.git LumeEngine
           git clone --depth 1 https://github.com/bilipp/LumeRecorder.git LumeRecorder
           git clone --depth 1 https://github.com/bilipp/LumeCloud.git LumeCloud
-          echo "=== Siblings (should be next to the Lume folder) ==="
-          ls -d LumeEngine LumeRecorder/Kit LumeCloud/LumeCloudKit
-          echo "=== Back in workspace ==="
-          cd Lume
-          pwd
-          ls -la .. | head -20
+          echo "=== Siblings ==="
+          ls -d "$RUNNER_WORKSPACE/LumeEngine"
+          ls -d "$RUNNER_WORKSPACE/LumeRecorder/Kit"
+          ls -d "$RUNNER_WORKSPACE/LumeCloud/LumeCloudKit"
+
+      - name: Verify paths that xcodebuild will use
+        run: |
+          set -euo pipefail
+          echo "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
+          echo "RUNNER_WORKSPACE=$RUNNER_WORKSPACE"
+          test -d "$GITHUB_WORKSPACE/../LumeEngine" || { echo "MISSING ../LumeEngine"; exit 1; }
+          test -d "$GITHUB_WORKSPACE/../LumeRecorder/Kit" || { echo "MISSING ../LumeRecorder/Kit"; exit 1; }
+          test -d "$GITHUB_WORKSPACE/../LumeCloud/LumeCloudKit" || { echo "MISSING ../LumeCloud/LumeCloudKit"; exit 1; }
+          echo "All sibling paths OK"
 
       - name: Select Xcode
         run: |
@@ -32,9 +41,9 @@ jobs:
         run: brew install meson ninja pkg-config cmake nasm
 
       - name: Build FFmpeg xcframework for tvOS
-        working-directory: ../LumeEngine
         run: |
-          set -x
+          set -euo pipefail
+          cd "$RUNNER_WORKSPACE/LumeEngine"
           mkdir -p build
           bash build/scripts/fetch-sources.sh
           bash build/scripts/build-dav1d.sh tvos-arm64
@@ -44,11 +53,9 @@ jobs:
 
       - name: Resolve packages
         run: |
-          set -x
-          echo "Checking sibling paths from project dir:"
-          ls -d ../LumeEngine ../LumeRecorder/Kit ../LumeCloud/LumeCloudKit
+          set -euo pipefail
           xcodebuild -project Lume.xcodeproj -scheme Lume -resolvePackageDependencies \
-            -derivedDataPath "${{ github.workspace }}/DerivedData" \
+            -derivedDataPath "$GITHUB_WORKSPACE/DerivedData" \
             2>&1 | tee resolve.log
 
       - name: Archive
@@ -61,8 +68,8 @@ jobs:
             -scheme Lume \
             -configuration Debug \
             -destination "generic/platform=tvOS" \
-            -derivedDataPath "${{ github.workspace }}/DerivedData" \
-            -archivePath "${{ github.workspace }}/Lume.xcarchive" \
+            -derivedDataPath "$GITHUB_WORKSPACE/DerivedData" \
+            -archivePath "$GITHUB_WORKSPACE/Lume.xcarchive" \
             TVOS_DEPLOYMENT_TARGET=18.0 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -85,8 +92,8 @@ jobs:
         if: steps.archive.outputs.exitcode != '0'
         run: |
           echo "===== EXIT CODE: ${{ steps.archive.outputs.exitcode }} ====="
-          echo "===== Last 80 lines ====="
-          tail -n 80 build.log || echo "No build.log"
+          echo "===== Last 100 lines ====="
+          tail -n 100 build.log || echo "No build.log"
 
       - name: Patch PerFrameBenchmark.swift if needed
         if: steps.archive.outputs.exitcode != '0'
@@ -138,8 +145,8 @@ jobs:
             -scheme Lume \
             -configuration Debug \
             -destination "generic/platform=tvOS" \
-            -derivedDataPath "${{ github.workspace }}/DerivedData" \
-            -archivePath "${{ github.workspace }}/Lume.xcarchive" \
+            -derivedDataPath "$GITHUB_WORKSPACE/DerivedData" \
+            -archivePath "$GITHUB_WORKSPACE/Lume.xcarchive" \
             TVOS_DEPLOYMENT_TARGET=18.0 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO
