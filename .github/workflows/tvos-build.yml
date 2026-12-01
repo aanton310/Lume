@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   build-tvos:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     steps:
       - name: Checkout Lume
         uses: actions/checkout@v4
