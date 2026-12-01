@@ -10,15 +10,18 @@ jobs:
       - name: Checkout Lume
         uses: actions/checkout@v4
 
-      - name: Clone sibling repositories
+      - name: Clone sibling repositories (one level up)
         run: |
+          cd ..
           git clone --depth 1 https://github.com/bilipp/LumeEngine.git LumeEngine
           git clone --depth 1 https://github.com/bilipp/LumeRecorder.git LumeRecorder
           git clone --depth 1 https://github.com/bilipp/LumeCloud.git LumeCloud
-          echo "=== Required paths ==="
+          echo "=== Siblings (should be next to the Lume folder) ==="
           ls -d LumeEngine LumeRecorder/Kit LumeCloud/LumeCloudKit
-          echo "=== Workspace root ==="
-          ls -la
+          echo "=== Back in workspace ==="
+          cd Lume
+          pwd
+          ls -la .. | head -20
 
       - name: Select Xcode
         run: |
@@ -29,7 +32,7 @@ jobs:
         run: brew install meson ninja pkg-config cmake nasm
 
       - name: Build FFmpeg xcframework for tvOS
-        working-directory: LumeEngine
+        working-directory: ../LumeEngine
         run: |
           set -x
           mkdir -p build
@@ -42,7 +45,8 @@ jobs:
       - name: Resolve packages
         run: |
           set -x
-          ls -d LumeEngine LumeRecorder/Kit LumeCloud/LumeCloudKit
+          echo "Checking sibling paths from project dir:"
+          ls -d ../LumeEngine ../LumeRecorder/Kit ../LumeCloud/LumeCloudKit
           xcodebuild -project Lume.xcodeproj -scheme Lume -resolvePackageDependencies \
             -derivedDataPath "${{ github.workspace }}/DerivedData" \
             2>&1 | tee resolve.log
