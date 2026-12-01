@@ -13,7 +13,9 @@ jobs:
           path: Lume
 
       - name: Clone LumeEngine (sibling)
-        run: git clone --depth 1 https://github.com/bilipp/LumeEngine.git LumeEngine
+        run: |
+          git clone --depth 1 https://github.com/bilipp/LumeEngine.git LumeEngine
+          ls -la
 
       - name: Select Xcode
         run: |
@@ -21,23 +23,25 @@ jobs:
           xcodebuild -version
           xcode-select -p
 
-      - name: Install FFmpeg build dependencies
+      - name: Install build dependencies
         run: |
-          brew install meson ninja pkg-config
+          brew install meson ninja pkg-config cmake nasm
 
-      - name: Build FFmpeg xcframework for tvOS
+      - name: Fetch sources and build FFmpeg xcframework for tvOS
         working-directory: LumeEngine
         run: |
+          set -x
           mkdir -p build
-          curl -sLo build/ffmpeg-9.0.1.tar.xz https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz
+          bash build/scripts/fetch-sources.sh
+          bash build/scripts/build-dav1d.sh tvos-arm64
           bash build/scripts/build-ffmpeg.sh tvos-arm64
           bash build/scripts/make-xcframework.sh
+          find . -name "*.xcframework" -type d | head -10 || true
 
-      - name: List schemes (debug)
+      - name: Verify project and schemes
         working-directory: Lume
         run: |
-          xcodebuild -project Lume.xcodeproj -list
-          ls -la
+          xcodebuild -project Lume.xcodeproj -list || true
           ls -la ../LumeEngine || true
 
       - name: First archive attempt
@@ -51,24 +55,25 @@ jobs:
             -scheme Lume \
             -configuration Debug \
             -destination "generic/platform=tvOS" \
-            -derivedDataPath ../DerivedData \
-            -archivePath ../Lume.xcarchive \
+            -derivedDataPath "${{ github.workspace }}/DerivedData" \
+            -archivePath "${{ github.workspace }}/Lume.xcarchive" \
             TVOS_DEPLOYMENT_TARGET=18.0 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            | tee ../build.log
+            2>&1 | tee "${{ github.workspace }}/build.log"
           EC=${PIPESTATUS[0]}
           echo "exitcode=$EC" >> "$GITHUB_OUTPUT"
-          echo "Exit code: $EC"
+          echo "xcodebuild exit code: $EC"
           exit 0
 
-      - name: Show build log on failure
+      - name: Show failure details
         if: steps.first_build.outputs.exitcode != '0'
         run: |
-          echo "===== Last 100 lines of build.log ====="
-          tail -n 100 build.log || true
-          echo "===== Looking for PerFrameBenchmark.swift ====="
-          find DerivedData -name "PerFrameBenchmark.swift" 2>/dev/null || true
+          echo "===== EXIT CODE: ${{ steps.first_build.outputs.exitcode }} ====="
+          echo "===== Last 150 lines of build.log ====="
+          tail -n 150 build.log || echo "No build.log"
+          echo "===== Searching for key errors ====="
+          grep -E "error:|fatal error:|unable to type-check|PerFrameBenchmark|scheme" build.log | tail -40 || true
 
       - name: Patch PerFrameBenchmark.swift if type-checker failed
         if: steps.first_build.outputs.exitcode != '0'
@@ -78,36 +83,42 @@ jobs:
           root = pathlib.Path("DerivedData/SourcePackages/checkouts")
           targets = list(root.rglob("PerFrameBenchmark.swift"))
           if not targets:
-              print("No se encontró PerFrameBenchmark.swift")
+              print("PerFrameBenchmark.swift no encontrado.")
               raise SystemExit(1)
           path = targets[0]
+          print(f"Encontrado: {path}")
           text = path.read_text()
-          old = (
-              "let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]\n"
-              "            + (0 ..< 4).map { i in [19 << 1, 1] + (0 ..< sliceBytes / 4).map { UInt8(0x11 &+ UInt8(truncatingIfNeeded: $0 &* 7 &+ i)) | 1 } }"
-          )
-          new = (
-              "let headerNals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]\n"
-              "        let sliceNals: [[UInt8]] = (0 ..< 4).map { i in\n"
-              "            let prefix: [UInt8] = [19 << 1, 1]\n"
-              "            let payload: [UInt8] = (0 ..< sliceBytes / 4).map { j in\n"
-              "                UInt8(0x11 &+ UInt8(truncatingIfNeeded: j &* 7 &+ i)) | 1\n"
-              "            }\n"
-              "            return prefix + payload\n"
-              "        }\n"
-              "        let nals: [[UInt8]] = headerNals + sliceNals"
-          )
+          old = "let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]"
           if old not in text:
-              print("Patrón no encontrado (puede que ya esté parcheado o el archivo cambió)")
-              print("--- Fragmento alrededor de la línea sospechosa ---")
-              lines = text.splitlines()
-              for i, line in enumerate(lines):
-                  if "let nals" in line or "0 ..< 4" in line:
-                      start = max(0, i-3)
-                      end = min(len(lines), i+6)
-                      print("\n".join(lines[start:end]))
+              print("Patrón no encontrado. Fragmento relevante:")
+              for i, line in enumerate(text.splitlines()):
+                  if "nals" in line or "0 ..< 4" in line:
+                      print(f"{i+1}: {line}")
               raise SystemExit(0)
-          path.write_text(text.replace(old, new, 1))
+          # Reemplazo seguro por líneas
+          lines = text.splitlines(keepends=True)
+          new_lines = []
+          i = 0
+          while i < len(lines):
+              if "let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]" in lines[i]:
+                  indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
+                  new_lines.append(f"{indent}let headerNals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]\n")
+                  new_lines.append(f"{indent}let sliceNals: [[UInt8]] = (0 ..< 4).map {{ i in\n")
+                  new_lines.append(f"{indent}    let prefix: [UInt8] = [19 << 1, 1]\n")
+                  new_lines.append(f"{indent}    let payload: [UInt8] = (0 ..< sliceBytes / 4).map {{ j in\n")
+                  new_lines.append(f"{indent}        UInt8(0x11 &+ UInt8(truncatingIfNeeded: j &* 7 &+ i)) | 1\n")
+                  new_lines.append(f"{indent}    }}\n")
+                  new_lines.append(f"{indent}    return prefix + payload\n")
+                  new_lines.append(f"{indent}}}\n")
+                  new_lines.append(f"{indent}let nals: [[UInt8]] = headerNals + sliceNals\n")
+                  # Saltar línea de continuación si existe
+                  if i + 1 < len(lines) and "+ (0 ..< 4)" in lines[i + 1]:
+                      i += 2
+                      continue
+              else:
+                  new_lines.append(lines[i])
+              i += 1
+          path.write_text("".join(new_lines))
           print(f"Parche aplicado en {path}")
           PY
 
@@ -120,8 +131,8 @@ jobs:
             -scheme Lume \
             -configuration Debug \
             -destination "generic/platform=tvOS" \
-            -derivedDataPath ../DerivedData \
-            -archivePath ../Lume.xcarchive \
+            -derivedDataPath "${{ github.workspace }}/DerivedData" \
+            -archivePath "${{ github.workspace }}/Lume.xcarchive" \
             TVOS_DEPLOYMENT_TARGET=18.0 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO
@@ -131,8 +142,10 @@ jobs:
           APP=$(find Lume.xcarchive/Products/Applications -name "*.app" -type d | head -1)
           if [ -z "$APP" ]; then
             echo "No se encontró el .app en el archive"
+            ls -la Lume.xcarchive/Products 2>/dev/null || true
             exit 1
           fi
+          echo "App found: $APP"
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -r Lume-tvOS-unsigned.ipa Payload
@@ -143,3 +156,4 @@ jobs:
         with:
           name: Lume-tvOS-unsigned
           path: Lume-tvOS-unsigned.ipa
+          retention-days: 7
