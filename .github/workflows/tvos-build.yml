@@ -13,25 +13,19 @@ jobs:
       - name: Clone sibling repositories
         run: |
           set -euo pipefail
-          echo "RUNNER_WORKSPACE=$RUNNER_WORKSPACE"
-          echo "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
           cd "$RUNNER_WORKSPACE"
           git clone --depth 1 https://github.com/bilipp/LumeEngine.git LumeEngine
           git clone --depth 1 https://github.com/bilipp/LumeRecorder.git LumeRecorder
           git clone --depth 1 https://github.com/bilipp/LumeCloud.git LumeCloud
-          echo "=== Created ==="
-          ls -d "$RUNNER_WORKSPACE/LumeEngine"
-          ls -d "$RUNNER_WORKSPACE/LumeRecorder/Kit"
-          ls -d "$RUNNER_WORKSPACE/LumeCloud/LumeCloudKit"
+          ls -d "$RUNNER_WORKSPACE/LumeEngine" "$RUNNER_WORKSPACE/LumeRecorder/Kit" "$RUNNER_WORKSPACE/LumeCloud/LumeCloudKit"
 
       - name: Verify paths expected by the project
         run: |
           set -euo pipefail
-          echo "Checking from GITHUB_WORKSPACE:"
-          test -d "$GITHUB_WORKSPACE/../LumeEngine" && echo "OK ../LumeEngine" || { echo "FAIL ../LumeEngine"; ls -la "$GITHUB_WORKSPACE/.."; exit 1; }
-          test -d "$GITHUB_WORKSPACE/../LumeRecorder/Kit" && echo "OK ../LumeRecorder/Kit" || { echo "FAIL ../LumeRecorder/Kit"; exit 1; }
-          test -d "$GITHUB_WORKSPACE/../LumeCloud/LumeCloudKit" && echo "OK ../LumeCloud/LumeCloudKit" || { echo "FAIL ../LumeCloud/LumeCloudKit"; exit 1; }
-          echo "All required local packages are present"
+          test -d "$GITHUB_WORKSPACE/../LumeEngine"
+          test -d "$GITHUB_WORKSPACE/../LumeRecorder/Kit"
+          test -d "$GITHUB_WORKSPACE/../LumeCloud/LumeCloudKit"
+          echo "All sibling paths OK"
 
       - name: Select Xcode
         run: |
@@ -50,17 +44,11 @@ jobs:
           bash build/scripts/build-dav1d.sh tvos-arm64
           bash build/scripts/build-ffmpeg.sh tvos-arm64
           bash build/scripts/make-xcframework.sh
-          echo "=== xcframeworks ==="
-          find . -name "*.xcframework" -type d | head -10 || true
 
       - name: Resolve packages
         run: |
-          set -euo pipefail
-          xcodebuild -project Lume.xcodeproj \
-            -scheme Lume \
-            -resolvePackageDependencies \
-            -derivedDataPath "$GITHUB_WORKSPACE/DerivedData" \
-            2>&1 | tee resolve.log
+          xcodebuild -project Lume.xcodeproj -scheme Lume -resolvePackageDependencies \
+            -derivedDataPath "$GITHUB_WORKSPACE/DerivedData" 2>&1 | tee resolve.log
 
       - name: Archive
         id: archive
@@ -90,18 +78,17 @@ jobs:
           path: |
             build.log
             resolve.log
-          retention-days: 3
 
       - name: Show summary
         if: steps.archive.outputs.exitcode != '0'
         run: |
           echo "===== EXIT CODE: ${{ steps.archive.outputs.exitcode }} ====="
-          echo "===== Last 120 lines of build.log ====="
-          tail -n 120 build.log || echo "No build.log"
+          tail -n 100 build.log || echo "No build.log"
 
-      - name: Patch PerFrameBenchmark.swift if needed
+      - name: Make checkouts writable and patch PerFrameBenchmark.swift
         if: steps.archive.outputs.exitcode != '0'
         run: |
+          chmod -R u+w DerivedData/SourcePackages/checkouts || true
           python3 << 'PY'
           import pathlib
           import os
@@ -112,12 +99,14 @@ jobs:
               raise SystemExit(0)
           path = targets[0]
           print(f"Encontrado: {path}")
-          # Hacer el archivo escribible
           os.chmod(path, 0o644)
           text = path.read_text()
           marker = "let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]"
           if marker not in text:
-              print("Patrón no presente.")
+              print("Patrón no presente. Fragmento:")
+              for i, line in enumerate(text.splitlines()):
+                  if "nals" in line or "0 ..< 4" in line:
+                      print(f"{i+1}: {line}")
               raise SystemExit(0)
           lines = text.splitlines(keepends=True)
           new_lines = []
@@ -165,7 +154,6 @@ jobs:
             echo "No .app found"
             exit 1
           fi
-          echo "App: $APP"
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -r Lume-tvOS-unsigned.ipa Payload
