@@ -9,18 +9,16 @@ jobs:
     steps:
       - name: Checkout Lume
         uses: actions/checkout@v4
-        with:
-          path: Lume
 
       - name: Clone sibling repositories
         run: |
           git clone --depth 1 https://github.com/bilipp/LumeEngine.git LumeEngine
           git clone --depth 1 https://github.com/bilipp/LumeRecorder.git LumeRecorder
           git clone --depth 1 https://github.com/bilipp/LumeCloud.git LumeCloud
-          echo "=== Workspace layout ==="
+          echo "=== Required paths ==="
+          ls -d LumeEngine LumeRecorder/Kit LumeCloud/LumeCloudKit
+          echo "=== Workspace root ==="
           ls -la
-          echo "=== Checking required paths ==="
-          ls -d LumeEngine LumeRecorder/Kit LumeCloud/LumeCloudKit || true
 
       - name: Select Xcode
         run: |
@@ -42,18 +40,15 @@ jobs:
           find . -name "*.xcframework" -type d | head -5 || true
 
       - name: Resolve packages
-        working-directory: Lume
         run: |
           set -x
-          echo "Sibling check from Lume/:"
-          ls -d ../LumeEngine ../LumeRecorder/Kit ../LumeCloud/LumeCloudKit
+          ls -d LumeEngine LumeRecorder/Kit LumeCloud/LumeCloudKit
           xcodebuild -project Lume.xcodeproj -scheme Lume -resolvePackageDependencies \
             -derivedDataPath "${{ github.workspace }}/DerivedData" \
-            2>&1 | tee "${{ github.workspace }}/resolve.log"
+            2>&1 | tee resolve.log
 
       - name: Archive
         id: archive
-        working-directory: Lume
         continue-on-error: true
         run: |
           set +e
@@ -67,7 +62,7 @@ jobs:
             TVOS_DEPLOYMENT_TARGET=18.0 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            2>&1 | tee "${{ github.workspace }}/build.log"
+            2>&1 | tee build.log
           EC=${PIPESTATUS[0]}
           echo "exitcode=$EC" >> "$GITHUB_OUTPUT"
           exit 0
@@ -133,7 +128,6 @@ jobs:
 
       - name: Retry archive after patch
         if: steps.archive.outputs.exitcode != '0'
-        working-directory: Lume
         run: |
           xcodebuild archive \
             -project Lume.xcodeproj \
