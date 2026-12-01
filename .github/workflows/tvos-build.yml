@@ -46,8 +46,6 @@ jobs:
             cp -R "$SRC_DIR"/. "$TARGET/"
           done
 
-          ls -la "Lume/Lume/LumeCloud/LumeCloudKit" || true
-
       - name: Build Lume for tvOS (unsigned archive)
         id: archive_tvos
         working-directory: Lume
@@ -59,7 +57,7 @@ jobs:
             -scheme "Lume" \
             -destination "generic/platform=tvOS" \
             -archivePath "$RUNNER_TEMP/Lume.xcarchive" \
-            TVOS_DEPLOYMENT_TARGET=17.0 \
+            TVOS_DEPLOYMENT_TARGET=18.0 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
