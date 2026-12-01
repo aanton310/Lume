@@ -15,6 +15,10 @@ jobs:
       - name: Clone LumeEngine (sibling)
         run: git clone --depth 1 https://github.com/bilipp/LumeEngine.git LumeEngine
 
+      - name: Install FFmpeg build dependencies
+        run: |
+          brew install meson ninja pkg-config
+
       - name: Build FFmpeg xcframework for tvOS (required by LumeEngine)
         working-directory: LumeEngine
         run: |
