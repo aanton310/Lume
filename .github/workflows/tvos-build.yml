@@ -10,27 +10,28 @@ jobs:
       - name: Checkout Lume
         uses: actions/checkout@v4
 
-      - name: Clone sibling repositories into RUNNER_WORKSPACE
+      - name: Clone sibling repositories
         run: |
           set -euo pipefail
+          echo "RUNNER_WORKSPACE=$RUNNER_WORKSPACE"
+          echo "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
           cd "$RUNNER_WORKSPACE"
           git clone --depth 1 https://github.com/bilipp/LumeEngine.git LumeEngine
           git clone --depth 1 https://github.com/bilipp/LumeRecorder.git LumeRecorder
           git clone --depth 1 https://github.com/bilipp/LumeCloud.git LumeCloud
-          echo "=== Siblings ==="
+          echo "=== Created ==="
           ls -d "$RUNNER_WORKSPACE/LumeEngine"
           ls -d "$RUNNER_WORKSPACE/LumeRecorder/Kit"
           ls -d "$RUNNER_WORKSPACE/LumeCloud/LumeCloudKit"
 
-      - name: Verify paths that xcodebuild will use
+      - name: Verify paths expected by the project
         run: |
           set -euo pipefail
-          echo "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
-          echo "RUNNER_WORKSPACE=$RUNNER_WORKSPACE"
-          test -d "$GITHUB_WORKSPACE/../LumeEngine" || { echo "MISSING ../LumeEngine"; exit 1; }
-          test -d "$GITHUB_WORKSPACE/../LumeRecorder/Kit" || { echo "MISSING ../LumeRecorder/Kit"; exit 1; }
-          test -d "$GITHUB_WORKSPACE/../LumeCloud/LumeCloudKit" || { echo "MISSING ../LumeCloud/LumeCloudKit"; exit 1; }
-          echo "All sibling paths OK"
+          echo "Checking from GITHUB_WORKSPACE:"
+          test -d "$GITHUB_WORKSPACE/../LumeEngine" && echo "OK ../LumeEngine" || { echo "FAIL ../LumeEngine"; ls -la "$GITHUB_WORKSPACE/.."; exit 1; }
+          test -d "$GITHUB_WORKSPACE/../LumeRecorder/Kit" && echo "OK ../LumeRecorder/Kit" || { echo "FAIL ../LumeRecorder/Kit"; exit 1; }
+          test -d "$GITHUB_WORKSPACE/../LumeCloud/LumeCloudKit" && echo "OK ../LumeCloud/LumeCloudKit" || { echo "FAIL ../LumeCloud/LumeCloudKit"; exit 1; }
+          echo "All required local packages are present"
 
       - name: Select Xcode
         run: |
@@ -40,7 +41,7 @@ jobs:
       - name: Install build dependencies
         run: brew install meson ninja pkg-config cmake nasm
 
-      - name: Build FFmpeg xcframework for tvOS
+      - name: Build FFmpeg xcframework (tvos-arm64)
         run: |
           set -euo pipefail
           cd "$RUNNER_WORKSPACE/LumeEngine"
@@ -49,12 +50,15 @@ jobs:
           bash build/scripts/build-dav1d.sh tvos-arm64
           bash build/scripts/build-ffmpeg.sh tvos-arm64
           bash build/scripts/make-xcframework.sh
-          find . -name "*.xcframework" -type d | head -5 || true
+          echo "=== xcframeworks ==="
+          find . -name "*.xcframework" -type d | head -10 || true
 
       - name: Resolve packages
         run: |
           set -euo pipefail
-          xcodebuild -project Lume.xcodeproj -scheme Lume -resolvePackageDependencies \
+          xcodebuild -project Lume.xcodeproj \
+            -scheme Lume \
+            -resolvePackageDependencies \
             -derivedDataPath "$GITHUB_WORKSPACE/DerivedData" \
             2>&1 | tee resolve.log
 
@@ -92,8 +96,8 @@ jobs:
         if: steps.archive.outputs.exitcode != '0'
         run: |
           echo "===== EXIT CODE: ${{ steps.archive.outputs.exitcode }} ====="
-          echo "===== Last 100 lines ====="
-          tail -n 100 build.log || echo "No build.log"
+          echo "===== Last 120 lines of build.log ====="
+          tail -n 120 build.log || echo "No build.log"
 
       - name: Patch PerFrameBenchmark.swift if needed
         if: steps.archive.outputs.exitcode != '0'
@@ -103,7 +107,7 @@ jobs:
           root = pathlib.Path("DerivedData/SourcePackages/checkouts")
           targets = list(root.rglob("PerFrameBenchmark.swift"))
           if not targets:
-              print("PerFrameBenchmark.swift no encontrado.")
+              print("PerFrameBenchmark.swift no encontrado — fallo anterior a SPM.")
               raise SystemExit(0)
           path = targets[0]
           print(f"Encontrado: {path}")
@@ -155,7 +159,7 @@ jobs:
         run: |
           APP=$(find Lume.xcarchive/Products/Applications -name "*.app" -type d | head -1)
           if [ -z "$APP" ]; then
-            echo "No .app found in archive"
+            echo "No .app found"
             exit 1
           fi
           echo "App: $APP"
