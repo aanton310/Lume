@@ -55,6 +55,7 @@ jobs:
           xcodebuild archive \
             -project Lume.xcodeproj \
             -scheme "Lume" \
+            -configuration Debug \
             -destination "generic/platform=tvOS" \
             -archivePath "$RUNNER_TEMP/Lume.xcarchive" \
             TVOS_DEPLOYMENT_TARGET=18.0 \
