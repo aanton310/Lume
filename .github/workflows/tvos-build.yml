@@ -1,12 +1,10 @@
-name: Build Lume tvOS IPA
+name: Build Lume for tvOS (unsigned)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main ]
 
 jobs:
-  build-tvos:
+  build:
     runs-on: macos-latest
     steps:
       - name: Checkout Lume
@@ -14,117 +12,94 @@ jobs:
         with:
           path: Lume
 
-      - name: Checkout LumeEngine
-        uses: actions/checkout@v4
-        with:
-          repository: bilipp/LumeEngine
-          path: LumeEngine
+      - name: Clone LumeEngine (sibling)
+        run: git clone --depth 1 https://github.com/bilipp/LumeEngine.git LumeEngine
 
-      - name: Checkout LumeRecorder
-        uses: actions/checkout@v4
-        with:
-          repository: bilipp/LumeRecorder
-          path: LumeRecorder
-
-      - name: Checkout LumeCloud
-        uses: actions/checkout@v4
-        with:
-          repository: bilipp/LumeCloud
-          path: LumeCloud
-
-      - name: Place LumeCloudKit in expected paths
+      - name: Build FFmpeg xcframework for tvOS (required by LumeEngine)
+        working-directory: LumeEngine
         run: |
-          SRC_DIR="LumeCloud"
-          NESTED_PKG=$(find LumeCloud -maxdepth 3 -name "Package.swift" | head -n 1)
-          if [ -n "$NESTED_PKG" ]; then
-            SRC_DIR=$(dirname "$NESTED_PKG")
-          fi
-          echo "Using LumeCloud source dir: $SRC_DIR"
+          mkdir -p build
+          curl -sLo build/ffmpeg-9.0.1.tar.xz https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz
+          bash build/scripts/build-ffmpeg.sh tvos-arm64
+          bash build/scripts/make-xcframework.sh
 
-          for TARGET in "Lume/LumeCloud/LumeCloudKit" "Lume/Lume/LumeCloud/LumeCloudKit" "LumeCloudKit"; do
-            mkdir -p "$TARGET"
-            cp -R "$SRC_DIR"/. "$TARGET/"
-          done
-
-      - name: Build Lume for tvOS (unsigned archive)
-        id: archive_tvos
+      - name: First archive attempt
+        id: first_build
         working-directory: Lume
         continue-on-error: true
         run: |
-          set -o pipefail
+          xcodebuild archive \
+            -project Lume.xcodeproj \
+            -scheme Lume \
+            -configuration Debug \
+            -destination "generic/platform=tvOS" \
+            -derivedDataPath ../DerivedData \
+            -archivePath ../Lume.xcarchive \
+            TVOS_DEPLOYMENT_TARGET=18.0 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            | tee ../build.log
+          echo "exitcode=${PIPESTATUS[0]}" >> $GITHUB_OUTPUT
 
-          run_archive() {
-            xcodebuild archive \
-              -project Lume.xcodeproj \
-              -scheme "Lume" \
-              -configuration Debug \
-              -destination "generic/platform=tvOS" \
-              -archivePath "$RUNNER_TEMP/Lume.xcarchive" \
-              TVOS_DEPLOYMENT_TARGET=18.0 \
-              CODE_SIGNING_ALLOWED=NO \
-              CODE_SIGNING_REQUIRED=NO \
-              2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
-          }
-
-          if ! run_archive; then
-            echo "=== Checking if PerFrameBenchmark.swift failed type-check ==="
-            if grep -q "PerFrameBenchmark.swift:383:16" "$RUNNER_TEMP/xcodebuild.log"; then
-              cat <<'PYEOF' > "$RUNNER_TEMP/patch.py"
-from pathlib import Path
-
-rep = (
-    "        let sliceNals: [[UInt8]] = (0 ..< 4).map { i in\n"
-    "            let payload: [UInt8] = (0 ..< sliceBytes / 4).map {\n"
-    "                UInt8(0x11 &+ UInt8(truncatingIfNeeded: $0 &* 7 &+ i)) | 1\n"
-    "            }\n"
-    "            return [19 << 1, 1] + payload\n"
-    "        }\n"
-    "        var nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]\n"
-    "        nals.append(contentsOf: sliceNals)\n"
-    "        return nals.flatMap { nal in"
-)
-
-root = Path("/Users/runner/Library/Developer/Xcode/DerivedData")
-for p in root.rglob("PerFrameBenchmark.swift"):
-    lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
-    if len(lines) >= 383 and "nals.flatMap" in "\n".join(lines[379:386]):
-        p.write_text("\n".join(lines[:380] + [rep] + lines[383:]) + "\n", encoding="utf-8")
-        print("Patched:", p)
-PYEOF
-              python3 "$RUNNER_TEMP/patch.py"
-              echo "=== Retrying xcodebuild archive after patching PerFrameBenchmark.swift ==="
-              run_archive
-            else
-              exit 1
-            fi
-          fi
-
-      - name: Show exact compiler errors if archive failed
-        if: steps.archive_tvos.outcome == 'failure'
+      - name: Patch PerFrameBenchmark.swift if type-checker failed
+        if: steps.first_build.outputs.exitcode != '0'
         run: |
-          echo "=== First compiler/build errors ==="
-          if [ -f "$RUNNER_TEMP/xcodebuild.log" ]; then
-            grep -E "(error:|ARCHIVE FAILED|The following build commands failed)" "$RUNNER_TEMP/xcodebuild.log" | head -n 30 || true
-          else
-            echo "No xcodebuild.log found"
-          fi
-          exit 1
+          python3 - <<'PY'
+          import os, re, pathlib
+          root = pathlib.Path("../DerivedData/SourcePackages/checkouts")
+          targets = list(root.rglob("PerFrameBenchmark.swift"))
+          if not targets:
+              print("No se encontró PerFrameBenchmark.swift")
+              raise SystemExit(1)
+          path = targets[0]
+          text = path.read_text()
+          old = """let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]
+              + (0 ..< 4).map { i in [19 << 1, 1] + (0 ..< sliceBytes / 4).map { UInt8(0x11 &+ UInt8(truncatingIfNeeded: $0 &* 7 &+ i)) | 1 } }"""
+          new = """let headerNals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]
+              let sliceNals: [[UInt8]] = (0 ..< 4).map { i in
+                  let prefix: [UInt8] = [19 << 1, 1]
+                  let payload: [UInt8] = (0 ..< sliceBytes / 4).map { j in
+                      UInt8(0x11 &+ UInt8(truncatingIfNeeded: j &* 7 &+ i)) | 1
+                  }
+                  return prefix + payload
+              }
+              let nals: [[UInt8]] = headerNals + sliceNals"""
+          if old not in text:
+              print("Patrón no encontrado, puede que ya esté parcheado o cambió")
+              raise SystemExit(0)
+          path.write_text(text.replace(old, new, 1))
+          print(f"Parche aplicado en {path}")
+          PY
 
-      - name: Package .ipa from .xcarchive
+      - name: Retry archive after patch
+        if: steps.first_build.outputs.exitcode != '0'
+        working-directory: Lume
         run: |
-          mkdir -p "$RUNNER_TEMP/ipa_out/Payload"
-          APP_PATH=$(find "$RUNNER_TEMP/Lume.xcarchive/Products/Applications" -name "*.app" -maxdepth 1 | head -n 1)
-          echo "Found app: ${APP_PATH:-<none>}"
-          if [ -z "$APP_PATH" ]; then
-            echo "No .app found inside archive"
-            find "$RUNNER_TEMP/Lume.xcarchive" -maxdepth 4 || true
+          xcodebuild archive \
+            -project Lume.xcodeproj \
+            -scheme Lume \
+            -configuration Debug \
+            -destination "generic/platform=tvOS" \
+            -derivedDataPath ../DerivedData \
+            -archivePath ../Lume.xcarchive \
+            TVOS_DEPLOYMENT_TARGET=18.0 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Package unsigned IPA
+        run: |
+          APP=$(find Lume.xcarchive/Products/Applications -name "*.app" -type d | head -1)
+          if [ -z "$APP" ]; then
+            echo "No se encontró el .app en el archive"
             exit 1
           fi
-          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa_out/Payload/"
-          (cd "$RUNNER_TEMP/ipa_out" && zip -r "$RUNNER_TEMP/Lume-tvOS-unsigned.ipa" Payload)
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -r Lume-tvOS-unsigned.ipa Payload
+          ls -lh Lume-tvOS-unsigned.ipa
 
-      - name: Upload tvOS IPA Artifact
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Lume-tvOS-ipa
-          path: ${{ runner.temp }}/Lume-tvOS-unsigned.ipa
+          name: Lume-tvOS-unsigned
+          path: Lume-tvOS-unsigned.ipa
