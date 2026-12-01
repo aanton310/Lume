@@ -46,6 +46,38 @@ jobs:
             cp -R "$SRC_DIR"/. "$TARGET/"
           done
 
+      - name: Patch PerFrameBenchmark expression
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+
+          old_block = """        let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]
+            + (0 ..< 4).map { i in [19 << 1, 1] + (0 ..< sliceBytes / 4).map { UInt8(0x11 &+ UInt8(truncatingIfNeeded: $0 &* 7 &+ i)) | 1 } }
+          return nals.flatMap { nal in"""
+
+          new_block = """        let sliceNals: [[UInt8]] = (0 ..< 4).map { i in
+            let payload: [UInt8] = (0 ..< sliceBytes / 4).map {
+              UInt8(0x11 &+ UInt8(truncatingIfNeeded: $0 &* 7 &+ i)) | 1
+            }
+            return [19 << 1, 1] + payload
+          }
+          var nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]
+          nals.append(contentsOf: sliceNals)
+          return nals.flatMap { nal in"""
+
+          patched = 0
+          for root in [Path("/Users/runner/work"), Path("/Users/runner/Library/Developer/Xcode")]:
+              if not root.exists():
+                  continue
+              for p in root.rglob("PerFrameBenchmark.swift"):
+                  txt = p.read_text(encoding="utf-8", errors="ignore")
+                  if old_block in txt:
+                      p.write_text(txt.replace(old_block, new_block, 1), encoding="utf-8")
+                      print("Patched:", p)
+                      patched += 1
+          print("Total patched:", patched)
+          EOF
+
       - name: Build Lume for tvOS (unsigned archive)
         id: archive_tvos
         working-directory: Lume
@@ -68,11 +100,6 @@ jobs:
         run: |
           echo "=== First compiler/build errors ==="
           grep -E "(error:|ARCHIVE FAILED|The following build commands failed)" "$RUNNER_TEMP/xcodebuild.log" | head -n 30 || true
-          BENCH=$(find "$HOME/Library/Developer/Xcode/DerivedData" -name "PerFrameBenchmark.swift" 2>/dev/null | head -n 1)
-          if [ -n "$BENCH" ]; then
-            echo "=== PerFrameBenchmark.swift (lines 370-395) ==="
-            nl -ba "$BENCH" | sed -n '370,395p' || true
-          fi
           exit 1
 
       - name: Package .ipa from .xcarchive
