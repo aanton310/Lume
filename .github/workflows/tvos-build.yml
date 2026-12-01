@@ -12,33 +12,51 @@ jobs:
         with:
           path: Lume
 
-      - name: Clone LumeEngine as sibling
-        run: git clone --depth 1 https://github.com/bilipp/LumeEngine.git LumeEngine
-
-      - name: Environment check
+      - name: Clone sibling repositories
         run: |
-          set -x
+          git clone --depth 1 https://github.com/bilipp/LumeEngine.git LumeEngine
+          git clone --depth 1 https://github.com/bilipp/LumeRecorder.git LumeRecorder
+          git clone --depth 1 https://github.com/bilipp/LumeCloud.git LumeCloud
+          echo "=== Workspace layout ==="
+          ls -la
+          echo "=== Checking required paths ==="
+          ls -d LumeEngine LumeRecorder/Kit LumeCloud/LumeCloudKit || true
+
+      - name: Select Xcode
+        run: |
           sudo xcode-select -s /Applications/Xcode.app
           xcodebuild -version
-          xcodebuild -showsdks | grep -i tvos || echo "NO TVOS SDK"
-          echo "PWD=$(pwd)"
-          ls -la
-          ls -la Lume | head -10
-          ls -la LumeEngine | head -5
 
-      - name: List schemes
+      - name: Install build dependencies
+        run: brew install meson ninja pkg-config cmake nasm
+
+      - name: Build FFmpeg xcframework for tvOS
+        working-directory: LumeEngine
+        run: |
+          set -x
+          mkdir -p build
+          bash build/scripts/fetch-sources.sh
+          bash build/scripts/build-dav1d.sh tvos-arm64
+          bash build/scripts/build-ffmpeg.sh tvos-arm64
+          bash build/scripts/make-xcframework.sh
+          find . -name "*.xcframework" -type d | head -5 || true
+
+      - name: Resolve packages
         working-directory: Lume
         run: |
           set -x
-          echo "From Lume dir, sibling check:"
-          ls -la ../LumeEngine | head -3 || echo "LumeEngine missing at ../LumeEngine"
-          xcodebuild -project Lume.xcodeproj -list || echo "xcodebuild -list failed"
+          echo "Sibling check from Lume/:"
+          ls -d ../LumeEngine ../LumeRecorder/Kit ../LumeCloud/LumeCloudKit
+          xcodebuild -project Lume.xcodeproj -scheme Lume -resolvePackageDependencies \
+            -derivedDataPath "${{ github.workspace }}/DerivedData" \
+            2>&1 | tee "${{ github.workspace }}/resolve.log"
 
-      - name: Try archive (full log)
+      - name: Archive
+        id: archive
         working-directory: Lume
         continue-on-error: true
         run: |
-          set -x
+          set +e
           xcodebuild archive \
             -project Lume.xcodeproj \
             -scheme Lume \
@@ -49,19 +67,101 @@ jobs:
             TVOS_DEPLOYMENT_TARGET=18.0 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            -verbose \
-            2>&1 | tee "${{ github.workspace }}/full-build.log"
-          echo "xcodebuild finished with exit ${PIPESTATUS[0]}"
+            2>&1 | tee "${{ github.workspace }}/build.log"
+          EC=${PIPESTATUS[0]}
+          echo "exitcode=$EC" >> "$GITHUB_OUTPUT"
+          exit 0
 
-      - name: Upload full log
+      - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: full-build-log
-          path: full-build.log
+          name: logs
+          path: |
+            build.log
+            resolve.log
+          retention-days: 3
 
-      - name: Print last lines
-        if: always()
+      - name: Show summary
+        if: steps.archive.outputs.exitcode != '0'
         run: |
-          echo "===== LAST 100 LINES ====="
-          tail -n 100 full-build.log || echo "No log file"
+          echo "===== EXIT CODE: ${{ steps.archive.outputs.exitcode }} ====="
+          echo "===== Last 80 lines ====="
+          tail -n 80 build.log || echo "No build.log"
+
+      - name: Patch PerFrameBenchmark.swift if needed
+        if: steps.archive.outputs.exitcode != '0'
+        run: |
+          python3 << 'PY'
+          import pathlib
+          root = pathlib.Path("DerivedData/SourcePackages/checkouts")
+          targets = list(root.rglob("PerFrameBenchmark.swift"))
+          if not targets:
+              print("PerFrameBenchmark.swift no encontrado.")
+              raise SystemExit(0)
+          path = targets[0]
+          print(f"Encontrado: {path}")
+          text = path.read_text()
+          marker = "let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]"
+          if marker not in text:
+              print("Patrón no presente.")
+              raise SystemExit(0)
+          lines = text.splitlines(keepends=True)
+          new_lines = []
+          i = 0
+          while i < len(lines):
+              if marker in lines[i]:
+                  indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
+                  new_lines.append(f"{indent}let headerNals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]\n")
+                  new_lines.append(f"{indent}let sliceNals: [[UInt8]] = (0 ..< 4).map {{ i in\n")
+                  new_lines.append(f"{indent}    let prefix: [UInt8] = [19 << 1, 1]\n")
+                  new_lines.append(f"{indent}    let payload: [UInt8] = (0 ..< sliceBytes / 4).map {{ j in\n")
+                  new_lines.append(f"{indent}        UInt8(0x11 &+ UInt8(truncatingIfNeeded: j &* 7 &+ i)) | 1\n")
+                  new_lines.append(f"{indent}    }}\n")
+                  new_lines.append(f"{indent}    return prefix + payload\n")
+                  new_lines.append(f"{indent}}}\n")
+                  new_lines.append(f"{indent}let nals: [[UInt8]] = headerNals + sliceNals\n")
+                  if i + 1 < len(lines) and "+ (0 ..< 4)" in lines[i + 1]:
+                      i += 2
+                      continue
+              else:
+                  new_lines.append(lines[i])
+              i += 1
+          path.write_text("".join(new_lines))
+          print("Parche aplicado")
+          PY
+
+      - name: Retry archive after patch
+        if: steps.archive.outputs.exitcode != '0'
+        working-directory: Lume
+        run: |
+          xcodebuild archive \
+            -project Lume.xcodeproj \
+            -scheme Lume \
+            -configuration Debug \
+            -destination "generic/platform=tvOS" \
+            -derivedDataPath "${{ github.workspace }}/DerivedData" \
+            -archivePath "${{ github.workspace }}/Lume.xcarchive" \
+            TVOS_DEPLOYMENT_TARGET=18.0 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Package unsigned IPA
+        run: |
+          APP=$(find Lume.xcarchive/Products/Applications -name "*.app" -type d | head -1)
+          if [ -z "$APP" ]; then
+            echo "No .app found in archive"
+            exit 1
+          fi
+          echo "App: $APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -r Lume-tvOS-unsigned.ipa Payload
+          ls -lh Lume-tvOS-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lume-tvOS-unsigned
+          path: Lume-tvOS-unsigned.ipa
+          retention-days: 7
