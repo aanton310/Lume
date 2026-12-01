@@ -72,26 +72,7 @@ jobs:
           if ! run_archive; then
             echo "Checking PerFrameBenchmark error..."
             if grep -q "PerFrameBenchmark.swift:383:16" "$RUNNER_TEMP/xcodebuild.log"; then
-              python3 -c '
-              from pathlib import Path
-              rep = (
-                  "        let sliceNals: [[UInt8]] = (0 ..< 4).map { i in\n"
-                  "            let payload: [UInt8] = (0 ..< sliceBytes / 4).map {\n"
-                  "                UInt8(0x11 &+ UInt8(truncatingIfNeeded: $0 &* 7 &+ i)) | 1\n"
-                  "            }\n"
-                  "            return [19 << 1, 1] + payload\n"
-                  "        }\n"
-                  "        var nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]\n"
-                  "        nals.append(contentsOf: sliceNals)\n"
-                  "        return nals.flatMap { nal in"
-              )
-              root = Path("/Users/runner/Library/Developer/Xcode/DerivedData")
-              for p in root.rglob("PerFrameBenchmark.swift"):
-                  lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
-                  if len(lines) >= 383 and "nals.flatMap" in "\n".join(lines[379:386]):
-                      p.write_text("\n".join(lines[:380] + [rep] + lines[383:]) + "\n", encoding="utf-8")
-                      print("Patched:", p)
-              '
+              python3 -c "from pathlib import Path; r = Path('/Users/runner/Library/Developer/Xcode/DerivedData'); b = '        let sliceNals: [[UInt8]] = (0 ..< 4).map { i in\n            let payload: [UInt8] = (0 ..< sliceBytes / 4).map { UInt8(0x11 &+ UInt8(truncatingIfNeeded: \$0 &* 7 &+ i)) | 1 }\n            return [19 << 1, 1] + payload\n        }\n        var nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]\n        nals.append(contentsOf: sliceNals)\n        return nals.flatMap { nal in'; [p.write_text('\n'.join(p.read_text(encoding='utf-8', errors='ignore').splitlines()[:380] + [b] + p.read_text(encoding='utf-8', errors='ignore').splitlines()[383:]) + '\n', encoding='utf-8') or print('Patched:', p) for p in r.rglob('PerFrameBenchmark.swift') if len(p.read_text(encoding='utf-8', errors='ignore').splitlines()) >= 383]"
               run_archive
             else
               exit 1
