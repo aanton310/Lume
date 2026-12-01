@@ -70,7 +70,6 @@ jobs:
             echo "=== Checking if PerFrameBenchmark.swift failed type-check ==="
             if grep -q "PerFrameBenchmark.swift:383:16" "$RUNNER_TEMP/xcodebuild.log"; then
               python3 - <<'EOF'
-              import re
               from pathlib import Path
 
               root = Path("/Users/runner/Library/Developer/Xcode/DerivedData")
@@ -88,7 +87,6 @@ jobs:
                           "        nals.append(contentsOf: sliceNals)",
                           "        return nals.flatMap { nal in",
                       ]
-                      # Reemplaza desde la línea 381 (índice 380) hasta la línea 383 (índice 382)
                       start_idx = 380
                       while start_idx > 0 and "let nals" not in lines[start_idx]:
                           start_idx -= 1
