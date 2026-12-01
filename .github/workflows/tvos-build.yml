@@ -15,17 +15,30 @@ jobs:
       - name: Clone LumeEngine (sibling)
         run: git clone --depth 1 https://github.com/bilipp/LumeEngine.git LumeEngine
 
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+          xcode-select -p
+
       - name: Install FFmpeg build dependencies
         run: |
           brew install meson ninja pkg-config
 
-      - name: Build FFmpeg xcframework for tvOS (required by LumeEngine)
+      - name: Build FFmpeg xcframework for tvOS
         working-directory: LumeEngine
         run: |
           mkdir -p build
           curl -sLo build/ffmpeg-9.0.1.tar.xz https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz
           bash build/scripts/build-ffmpeg.sh tvos-arm64
           bash build/scripts/make-xcframework.sh
+
+      - name: List schemes (debug)
+        working-directory: Lume
+        run: |
+          xcodebuild -project Lume.xcodeproj -list
+          ls -la
+          ls -la ../LumeEngine || true
 
       - name: First archive attempt
         id: first_build
@@ -44,8 +57,18 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             | tee ../build.log
-          echo "exitcode=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          EC=${PIPESTATUS[0]}
+          echo "exitcode=$EC" >> "$GITHUB_OUTPUT"
+          echo "Exit code: $EC"
           exit 0
+
+      - name: Show build log on failure
+        if: steps.first_build.outputs.exitcode != '0'
+        run: |
+          echo "===== Last 100 lines of build.log ====="
+          tail -n 100 build.log || true
+          echo "===== Looking for PerFrameBenchmark.swift ====="
+          find DerivedData -name "PerFrameBenchmark.swift" 2>/dev/null || true
 
       - name: Patch PerFrameBenchmark.swift if type-checker failed
         if: steps.first_build.outputs.exitcode != '0'
@@ -75,7 +98,14 @@ jobs:
               "        let nals: [[UInt8]] = headerNals + sliceNals"
           )
           if old not in text:
-              print("Patrón no encontrado (puede que ya esté parcheado)")
+              print("Patrón no encontrado (puede que ya esté parcheado o el archivo cambió)")
+              print("--- Fragmento alrededor de la línea sospechosa ---")
+              lines = text.splitlines()
+              for i, line in enumerate(lines):
+                  if "let nals" in line or "0 ..< 4" in line:
+                      start = max(0, i-3)
+                      end = min(len(lines), i+6)
+                      print("\n".join(lines[start:end]))
               raise SystemExit(0)
           path.write_text(text.replace(old, new, 1))
           print(f"Parche aplicado en {path}")
