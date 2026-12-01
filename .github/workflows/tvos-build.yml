@@ -12,22 +12,25 @@ jobs:
         with:
           path: Lume
 
-      - name: Clone LumeEngine (sibling)
+      - name: Clone LumeEngine as sibling
         run: |
           git clone --depth 1 https://github.com/bilipp/LumeEngine.git LumeEngine
+          echo "=== Workspace layout ==="
           ls -la
+          echo "=== Lume contents ==="
+          ls -la Lume
+          echo "=== LumeEngine exists? ==="
+          ls -la LumeEngine | head -5
 
       - name: Select Xcode
         run: |
           sudo xcode-select -s /Applications/Xcode.app
           xcodebuild -version
-          xcode-select -p
 
       - name: Install build dependencies
-        run: |
-          brew install meson ninja pkg-config cmake nasm
+        run: brew install meson ninja pkg-config cmake nasm
 
-      - name: Fetch sources and build FFmpeg xcframework for tvOS
+      - name: Build FFmpeg xcframework for tvOS
         working-directory: LumeEngine
         run: |
           set -x
@@ -36,20 +39,26 @@ jobs:
           bash build/scripts/build-dav1d.sh tvos-arm64
           bash build/scripts/build-ffmpeg.sh tvos-arm64
           bash build/scripts/make-xcframework.sh
-          find . -name "*.xcframework" -type d | head -10 || true
+          find . -name "*.xcframework" -type d | head -5 || echo "No xcframework found yet"
 
-      - name: Verify project and schemes
+      - name: Resolve packages and list schemes
         working-directory: Lume
         run: |
-          xcodebuild -project Lume.xcodeproj -list || true
-          ls -la ../LumeEngine || true
+          set -x
+          echo "Current dir: $(pwd)"
+          echo "Sibling LumeEngine from here:"
+          ls -la ../LumeEngine | head -3 || echo "MISSING"
+          xcodebuild -project Lume.xcodeproj -list
+          xcodebuild -project Lume.xcodeproj -scheme Lume -resolvePackageDependencies \
+            -derivedDataPath "${{ github.workspace }}/DerivedData" || true
 
-      - name: First archive attempt
-        id: first_build
+      - name: Archive
+        id: archive
         working-directory: Lume
         continue-on-error: true
         run: |
           set +e
+          set -x
           xcodebuild archive \
             -project Lume.xcodeproj \
             -scheme Lume \
@@ -63,44 +72,48 @@ jobs:
             2>&1 | tee "${{ github.workspace }}/build.log"
           EC=${PIPESTATUS[0]}
           echo "exitcode=$EC" >> "$GITHUB_OUTPUT"
-          echo "xcodebuild exit code: $EC"
+          echo "EXIT=$EC"
           exit 0
 
-      - name: Show failure details
-        if: steps.first_build.outputs.exitcode != '0'
-        run: |
-          echo "===== EXIT CODE: ${{ steps.first_build.outputs.exitcode }} ====="
-          echo "===== Last 150 lines of build.log ====="
-          tail -n 150 build.log || echo "No build.log"
-          echo "===== Searching for key errors ====="
-          grep -E "error:|fatal error:|unable to type-check|PerFrameBenchmark|scheme" build.log | tail -40 || true
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          retention-days: 3
 
-      - name: Patch PerFrameBenchmark.swift if type-checker failed
-        if: steps.first_build.outputs.exitcode != '0'
+      - name: Show error summary
+        if: steps.archive.outputs.exitcode != '0'
+        run: |
+          echo "===== xcodebuild exit code: ${{ steps.archive.outputs.exitcode }} ====="
+          echo "===== Last 80 lines ====="
+          tail -n 80 build.log || echo "No log"
+          echo "===== Key errors ====="
+          grep -E "error:|fatal error:|scheme|package|Unable|No such" build.log | tail -20 || true
+
+      - name: Patch PerFrameBenchmark.swift (if present)
+        if: steps.archive.outputs.exitcode != '0'
         run: |
           python3 << 'PY'
           import pathlib
           root = pathlib.Path("DerivedData/SourcePackages/checkouts")
           targets = list(root.rglob("PerFrameBenchmark.swift"))
           if not targets:
-              print("PerFrameBenchmark.swift no encontrado.")
-              raise SystemExit(1)
-          path = targets[0]
-          print(f"Encontrado: {path}")
-          text = path.read_text()
-          old = "let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]"
-          if old not in text:
-              print("Patrón no encontrado. Fragmento relevante:")
-              for i, line in enumerate(text.splitlines()):
-                  if "nals" in line or "0 ..< 4" in line:
-                      print(f"{i+1}: {line}")
+              print("PerFrameBenchmark.swift no encontrado — el fallo ocurrió antes de resolver SPM.")
               raise SystemExit(0)
-          # Reemplazo seguro por líneas
+          path = targets[0]
+          print(f"Parcheando {path}")
+          text = path.read_text()
+          marker = "let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]"
+          if marker not in text:
+              print("Patrón no presente, se omite el parche.")
+              raise SystemExit(0)
           lines = text.splitlines(keepends=True)
           new_lines = []
           i = 0
           while i < len(lines):
-              if "let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]" in lines[i]:
+              if marker in lines[i]:
                   indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
                   new_lines.append(f"{indent}let headerNals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]\n")
                   new_lines.append(f"{indent}let sliceNals: [[UInt8]] = (0 ..< 4).map {{ i in\n")
@@ -111,7 +124,6 @@ jobs:
                   new_lines.append(f"{indent}    return prefix + payload\n")
                   new_lines.append(f"{indent}}}\n")
                   new_lines.append(f"{indent}let nals: [[UInt8]] = headerNals + sliceNals\n")
-                  # Saltar línea de continuación si existe
                   if i + 1 < len(lines) and "+ (0 ..< 4)" in lines[i + 1]:
                       i += 2
                       continue
@@ -119,11 +131,11 @@ jobs:
                   new_lines.append(lines[i])
               i += 1
           path.write_text("".join(new_lines))
-          print(f"Parche aplicado en {path}")
+          print("Parche aplicado")
           PY
 
-      - name: Retry archive after patch
-        if: steps.first_build.outputs.exitcode != '0'
+      - name: Retry archive
+        if: steps.archive.outputs.exitcode != '0'
         working-directory: Lume
         run: |
           xcodebuild archive \
@@ -137,15 +149,13 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO
 
-      - name: Package unsigned IPA
+      - name: Package IPA
         run: |
           APP=$(find Lume.xcarchive/Products/Applications -name "*.app" -type d | head -1)
           if [ -z "$APP" ]; then
-            echo "No se encontró el .app en el archive"
-            ls -la Lume.xcarchive/Products 2>/dev/null || true
+            echo "No .app found"
             exit 1
           fi
-          echo "App found: $APP"
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -r Lume-tvOS-unsigned.ipa Payload
@@ -156,4 +166,3 @@ jobs:
         with:
           name: Lume-tvOS-unsigned
           path: Lume-tvOS-unsigned.ipa
-          retention-days: 7
