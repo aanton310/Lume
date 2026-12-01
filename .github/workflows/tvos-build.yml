@@ -28,6 +28,7 @@ jobs:
         working-directory: Lume
         continue-on-error: true
         run: |
+          set +e
           xcodebuild archive \
             -project Lume.xcodeproj \
             -scheme Lume \
@@ -39,33 +40,38 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             | tee ../build.log
-          echo "exitcode=${PIPESTATUS[0]}" >> $GITHUB_OUTPUT
+          echo "exitcode=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          exit 0
 
       - name: Patch PerFrameBenchmark.swift if type-checker failed
         if: steps.first_build.outputs.exitcode != '0'
         run: |
-          python3 - <<'PY'
-          import os, re, pathlib
-          root = pathlib.Path("../DerivedData/SourcePackages/checkouts")
+          python3 << 'PY'
+          import pathlib
+          root = pathlib.Path("DerivedData/SourcePackages/checkouts")
           targets = list(root.rglob("PerFrameBenchmark.swift"))
           if not targets:
               print("No se encontró PerFrameBenchmark.swift")
               raise SystemExit(1)
           path = targets[0]
           text = path.read_text()
-          old = """let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]
-              + (0 ..< 4).map { i in [19 << 1, 1] + (0 ..< sliceBytes / 4).map { UInt8(0x11 &+ UInt8(truncatingIfNeeded: $0 &* 7 &+ i)) | 1 } }"""
-          new = """let headerNals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]
-              let sliceNals: [[UInt8]] = (0 ..< 4).map { i in
-                  let prefix: [UInt8] = [19 << 1, 1]
-                  let payload: [UInt8] = (0 ..< sliceBytes / 4).map { j in
-                      UInt8(0x11 &+ UInt8(truncatingIfNeeded: j &* 7 &+ i)) | 1
-                  }
-                  return prefix + payload
-              }
-              let nals: [[UInt8]] = headerNals + sliceNals"""
+          old = (
+              "let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]\n"
+              "            + (0 ..< 4).map { i in [19 << 1, 1] + (0 ..< sliceBytes / 4).map { UInt8(0x11 &+ UInt8(truncatingIfNeeded: $0 &* 7 &+ i)) | 1 } }"
+          )
+          new = (
+              "let headerNals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]\n"
+              "        let sliceNals: [[UInt8]] = (0 ..< 4).map { i in\n"
+              "            let prefix: [UInt8] = [19 << 1, 1]\n"
+              "            let payload: [UInt8] = (0 ..< sliceBytes / 4).map { j in\n"
+              "                UInt8(0x11 &+ UInt8(truncatingIfNeeded: j &* 7 &+ i)) | 1\n"
+              "            }\n"
+              "            return prefix + payload\n"
+              "        }\n"
+              "        let nals: [[UInt8]] = headerNals + sliceNals"
+          )
           if old not in text:
-              print("Patrón no encontrado, puede que ya esté parcheado o cambió")
+              print("Patrón no encontrado (puede que ya esté parcheado)")
               raise SystemExit(0)
           path.write_text(text.replace(old, new, 1))
           print(f"Parche aplicado en {path}")
