@@ -14,7 +14,7 @@ jobs:
         with:
           path: Lume
 
-      - name: Checkout LumeEngine (sibling directory)
+      - name: Checkout LumeEngine
         uses: actions/checkout@v4
         with:
           repository: bilipp/LumeEngine
@@ -68,11 +68,11 @@ jobs:
         run: |
           echo "=== First compiler/build errors ==="
           grep -E "(error:|ARCHIVE FAILED|The following build commands failed)" "$RUNNER_TEMP/xcodebuild.log" | head -n 30 || true
-          echo "=== Inspecting PerFrameBenchmark.swift around line 383 ==="
-          find "$HOME/Library/Developer/Xcode/DerivedData" "$RUNNER_WORKSPACE" -name "PerFrameBenchmark.swift" 2>/dev/null | while read -r f; do
-            echo "--- File: $f ---"
-            nl -ba "$f" | sed -n '370,395p' || true
-          done
+          BENCH=$(find "$HOME/Library/Developer/Xcode/DerivedData" -name "PerFrameBenchmark.swift" 2>/dev/null | head -n 1)
+          if [ -n "$BENCH" ]; then
+            echo "=== PerFrameBenchmark.swift (lines 370-395) ==="
+            nl -ba "$BENCH" | sed -n '370,395p' || true
+          fi
           exit 1
 
       - name: Package .ipa from .xcarchive
