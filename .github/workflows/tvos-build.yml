@@ -58,7 +58,6 @@ jobs:
             -destination "generic/platform=tvOS" \
             -archivePath "$RUNNER_TEMP/Lume.xcarchive" \
             TVOS_DEPLOYMENT_TARGET=18.0 \
-            OTHER_SWIFT_FLAGS="\$(inherited) -Xfrontend -solver-expression-time-threshold=30" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
