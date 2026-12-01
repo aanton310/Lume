@@ -15,30 +15,30 @@ jobs:
       - name: Clone LumeEngine as sibling
         run: git clone --depth 1 https://github.com/bilipp/LumeEngine.git LumeEngine
 
-      - name: Select Xcode
+      - name: Environment check
         run: |
+          set -x
           sudo xcode-select -s /Applications/Xcode.app
           xcodebuild -version
-          xcodebuild -showsdks | grep tvOS || true
+          xcodebuild -showsdks | grep -i tvos || echo "NO TVOS SDK"
+          echo "PWD=$(pwd)"
+          ls -la
+          ls -la Lume | head -10
+          ls -la LumeEngine | head -5
 
-      - name: List schemes and try resolve
+      - name: List schemes
         working-directory: Lume
         run: |
-          echo "PWD=$(pwd)"
-          ls -la ../LumeEngine | head -3
-          xcodebuild -project Lume.xcodeproj -list
-          echo "--- Resolving packages ---"
-          xcodebuild -project Lume.xcodeproj -scheme Lume -resolvePackageDependencies \
-            -derivedDataPath "${{ github.workspace }}/DerivedData" \
-            2>&1 | tee "${{ github.workspace }}/resolve.log" || true
-          echo "--- End resolve ---"
+          set -x
+          echo "From Lume dir, sibling check:"
+          ls -la ../LumeEngine | head -3 || echo "LumeEngine missing at ../LumeEngine"
+          xcodebuild -project Lume.xcodeproj -list || echo "xcodebuild -list failed"
 
-      - name: Archive attempt
-        id: archive
+      - name: Try archive (full log)
         working-directory: Lume
         continue-on-error: true
         run: |
-          set +e
+          set -x
           xcodebuild archive \
             -project Lume.xcodeproj \
             -scheme Lume \
@@ -49,26 +49,19 @@ jobs:
             TVOS_DEPLOYMENT_TARGET=18.0 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            2>&1 | tee "${{ github.workspace }}/build.log"
-          EC=${PIPESTATUS[0]}
-          echo "exitcode=$EC" >> "$GITHUB_OUTPUT"
-          exit 0
+            -verbose \
+            2>&1 | tee "${{ github.workspace }}/full-build.log"
+          echo "xcodebuild finished with exit ${PIPESTATUS[0]}"
 
-      - name: Upload logs
+      - name: Upload full log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: logs
-          path: |
-            build.log
-            resolve.log
-          retention-days: 2
+          name: full-build-log
+          path: full-build.log
 
-      - name: Show summary
+      - name: Print last lines
         if: always()
         run: |
-          echo "===== EXIT CODE: ${{ steps.archive.outputs.exitcode }} ====="
-          echo "===== Last 60 lines of build.log ====="
-          tail -n 60 build.log || echo "No build.log"
-          echo "===== Resolve log tail ====="
-          tail -n 30 resolve.log || true
+          echo "===== LAST 100 LINES ====="
+          tail -n 100 full-build.log || echo "No log file"
