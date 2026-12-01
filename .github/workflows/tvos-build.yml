@@ -46,54 +46,65 @@ jobs:
             cp -R "$SRC_DIR"/. "$TARGET/"
           done
 
-      - name: Patch PerFrameBenchmark expression
-        run: |
-          python3 - <<'EOF'
-          from pathlib import Path
-
-          old_block = """        let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]
-            + (0 ..< 4).map { i in [19 << 1, 1] + (0 ..< sliceBytes / 4).map { UInt8(0x11 &+ UInt8(truncatingIfNeeded: $0 &* 7 &+ i)) | 1 } }
-          return nals.flatMap { nal in"""
-
-          new_block = """        let sliceNals: [[UInt8]] = (0 ..< 4).map { i in
-            let payload: [UInt8] = (0 ..< sliceBytes / 4).map {
-              UInt8(0x11 &+ UInt8(truncatingIfNeeded: $0 &* 7 &+ i)) | 1
-            }
-            return [19 << 1, 1] + payload
-          }
-          var nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]
-          nals.append(contentsOf: sliceNals)
-          return nals.flatMap { nal in"""
-
-          patched = 0
-          for root in [Path("/Users/runner/work"), Path("/Users/runner/Library/Developer/Xcode")]:
-              if not root.exists():
-                  continue
-              for p in root.rglob("PerFrameBenchmark.swift"):
-                  txt = p.read_text(encoding="utf-8", errors="ignore")
-                  if old_block in txt:
-                      p.write_text(txt.replace(old_block, new_block, 1), encoding="utf-8")
-                      print("Patched:", p)
-                      patched += 1
-          print("Total patched:", patched)
-          EOF
-
       - name: Build Lume for tvOS (unsigned archive)
         id: archive_tvos
         working-directory: Lume
         continue-on-error: true
         run: |
           set -o pipefail
-          xcodebuild archive \
-            -project Lume.xcodeproj \
-            -scheme "Lume" \
-            -configuration Debug \
-            -destination "generic/platform=tvOS" \
-            -archivePath "$RUNNER_TEMP/Lume.xcarchive" \
-            TVOS_DEPLOYMENT_TARGET=18.0 \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
+
+          run_archive() {
+            xcodebuild archive \
+              -project Lume.xcodeproj \
+              -scheme "Lume" \
+              -configuration Debug \
+              -destination "generic/platform=tvOS" \
+              -archivePath "$RUNNER_TEMP/Lume.xcarchive" \
+              TVOS_DEPLOYMENT_TARGET=18.0 \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
+          }
+
+          if ! run_archive; then
+            echo "=== Checking if PerFrameBenchmark.swift failed type-check ==="
+            if grep -q "PerFrameBenchmark.swift:383:16" "$RUNNER_TEMP/xcodebuild.log"; then
+              python3 - <<'EOF'
+              import re
+              from pathlib import Path
+
+              root = Path("/Users/runner/Library/Developer/Xcode/DerivedData")
+              for p in root.rglob("PerFrameBenchmark.swift"):
+                  lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+                  if len(lines) >= 383 and "nals.flatMap" in "\n".join(lines[379:386]):
+                      replacement = [
+                          "        let sliceNals: [[UInt8]] = (0 ..< 4).map { i in",
+                          "            let payload: [UInt8] = (0 ..< sliceBytes / 4).map {",
+                          "                UInt8(0x11 &+ UInt8(truncatingIfNeeded: $0 &* 7 &+ i)) | 1",
+                          "            }",
+                          "            return [19 << 1, 1] + payload",
+                          "        }",
+                          "        var nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]",
+                          "        nals.append(contentsOf: sliceNals)",
+                          "        return nals.flatMap { nal in",
+                      ]
+                      # Reemplaza desde la línea 381 (índice 380) hasta la línea 383 (índice 382)
+                      start_idx = 380
+                      while start_idx > 0 and "let nals" not in lines[start_idx]:
+                          start_idx -= 1
+                      end_idx = 382
+                      while end_idx < len(lines) and "nals.flatMap" not in lines[end_idx]:
+                          end_idx += 1
+                      lines[start_idx:end_idx + 1] = replacement
+                      p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                      print("Patched:", p)
+              EOF
+              echo "=== Retrying xcodebuild archive after patching PerFrameBenchmark.swift ==="
+              run_archive
+            else
+              exit 1
+            fi
+          fi
 
       - name: Show exact compiler errors if archive failed
         if: steps.archive_tvos.outcome == 'failure'
